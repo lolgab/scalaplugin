@@ -20,9 +20,11 @@ scalino links the plugin with `--native-target dynamic`. The library carries its
   `bundleEntry`/`bundleExit`, `InitDll`/`ExitDll` and `lv2_descriptor`. On Linux this uses a version script plus
   `-Bsymbolic`; on macOS it uses `-exported_symbols_list`. The runtime's own symbols, such as `_Unwind_*` and
   `main`, stay hidden, so two Scala plugins, or a plugin and the host, never bind to each other's symbols.
-- **Unloading.** The runtime cannot be torn down (GC threads, TLS destructors, signal handlers). The first entry
-  call therefore pins the library: `RTLD_NODELETE`, or `GET_MODULE_HANDLE_EX_FLAG_PIN` on Windows. When the host
-  unloads the library, it stays mapped.
+- **Unloading.** The runtime cannot be torn down: it leaves GC threads, thread-exit callbacks and signal or
+  exception handlers behind. So the library pins itself as soon as the runtime starts, and again at the first
+  entry call: `RTLD_NODELETE`, or `GET_MODULE_HANDLE_EX_FLAG_PIN` on Windows. When the host unloads the library,
+  it stays mapped. Without the pin, Windows crashes at process exit, because `ExitProcess` calls the runtime's
+  FLS callback in unmapped code.
 - **One binary, both formats.** The same library serves VST3 and LV2. The bundler copies it into each bundle.
 
 ## Registration

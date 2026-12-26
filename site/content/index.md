@@ -59,11 +59,11 @@ object Plugins extends PluginLibrary(Gain.descriptor):
 - **VST3:**
   - effects and instruments, as single-component plugins;
   - sample-accurate parameter changes, notes, transport, state, side chains, latency and the editor view;
-  - Steinberg's validator passes all 47 tests on macOS, Linux arm64 and Linux x86_64.
+  - Steinberg's validator passes all 47 tests on macOS, on Linux and on Windows, on both x86_64 and ARM64.
 - **LV2:**
   - audio and control ports, MIDI and `time:Position` atoms, `state:interface`, a latency port and any block size;
   - runs in lilv on macOS and Linux.
-- **Builds:** macOS, Linux and Windows on x86_64 and ARM64, all from one machine. Windows binaries are built but have not been run yet ([platforms](platforms.md)).
+- **Builds:** macOS, Linux and Windows on x86_64 and ARM64, all from one machine ([platforms](platforms.md)).
 - **GUIs** will use [scalaui](https://github.com/lolgab/scalaui). The VST3 side is ready; scalaui needs an embedded-view mode first ([GUI](gui.md)).
 
 The [roadmap](roadmap.md) lists what is missing compared with JUCE.

@@ -57,10 +57,10 @@ The whole matrix builds on one Mac in about 20 seconds. Linux binaries need glib
 
 | | |
 |---|---|
-| VST3 | effects and instruments, single component (processor + controller), parameters with sample-accurate changes, notes, transport, state, buses and side chains, latency, `IPlugView` glue (waiting for scalaui). Steinberg's validator: 47/47 for both examples on macOS (universal), Linux arm64 and Linux x86_64 |
+| VST3 | effects and instruments, single component (processor + controller), parameters with sample-accurate changes, notes, transport, state, buses and side chains, latency, `IPlugView` glue (waiting for scalaui). Steinberg's validator: 47/47 for both examples on macOS (universal), Linux and Windows, x86_64 and ARM64 |
 | LV2 | audio, control ports, MIDI and `time:Position` atoms, `state:interface`, latency port, any block size (split to `maxBlockLength`). Runs in lilv (`lv2apply`) on macOS and Linux arm64/x86_64; the MIDI test host plays notes from 4 threads |
 | GUI | `Editor` API and VST3 `IPlugView` done; scalaui needs an embedded-view mode first ([prompt](prompts/scalaui-embedded-view.md)) |
-| Platforms | builds for all six targets; macOS and Linux binaries tested; Windows binaries linked but not yet run |
+| Platforms | builds for all six targets from one machine; all six tested (CI on native runners) |
 
 What is missing to be on par with JUCE is listed in the [roadmap](https://lolgab.github.io/scalaplugin/roadmap.html).
 
