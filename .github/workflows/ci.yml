@@ -55,7 +55,7 @@ jobs:
           w.writeframes(b''.join(struct.pack('<hh', int(16000*math.sin(2*math.pi*440*i/48000)), 0) for i in range(48000)))
           w.close()
           PY
-          LV2_PATH="dist/lv2/$(uname -m)-unknown-linux-gnu" lv2apply -i in.wav -o out.wav -c gain -6.0206 \
+          LV2_PATH="$PWD/dist/lv2/$(uname -m)-unknown-linux-gnu" lv2apply -i in.wav -o out.wav -c gain -6.0206 \
             https://github.com/lolgab/scalaplugin/io.github.scalaplugin.gain
           python3 - <<'PY'
           import wave, struct
