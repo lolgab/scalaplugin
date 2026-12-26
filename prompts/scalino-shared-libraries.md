@@ -135,3 +135,14 @@ Please fix 1–5 (and 6 if cheap), add the tests in 7 and 10 to CI, and
 report what you find for 8 and 9. Document library targets in the README
 (a "Shared libraries" section: how to build, what is exported, threading,
 unloading).
+
+## Seen on Windows: unloading a library crashes the host at exit
+
+When a host `FreeLibrary`s a Scala Native DLL (the VST3 validator does, after its tests), the runtime leaves
+callbacks behind in the process: the FLS callback from `externalThreads.c` (`FlsAlloc(onWindowsThreadExit)`)
+and the vectored exception handler. At `ExitProcess`, `ntdll!RtlpFlsDataCleanup` calls the FLS callback in
+the unmapped image, the access violation goes to the (also unmapped) vectored handler, and the process dies of
+a stack overflow (cdb: `<Unloaded_X.dll>+0x574e90` from `RtlpFlsDataCleanup`, then `RtlpCallVectoredHandlers`
+recursing). scalaplugin now pins its library with `GET_MODULE_HANDLE_EX_FLAG_PIN` as soon as the runtime is up.
+The runtime should do that itself for library builds (or `FlsFree` and `RemoveVectoredExceptionHandler` on
+`DLL_PROCESS_DETACH` when `lpReserved == NULL`, which can only be safe if no runtime thread is left running).

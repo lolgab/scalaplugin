@@ -7,15 +7,22 @@ import scala.scalanative.unsafe.*
   */
 object Registry:
   @volatile private var _plugins: IndexedSeq[PluginDescriptor] = null
+  @volatile private var pinned = false
   private val lock = new Object
 
   def plugins: IndexedSeq[PluginDescriptor] =
+    // Pinned independently of the list: the runtime's own initialization may have filled it already (`cli` installs).
+    if !pinned then
+      lock.synchronized {
+        if !pinned then
+          Native.scalaplugin_pin_self()
+          pinned = true
+      }
     val p = _plugins
     if p != null then p
     else
       lock.synchronized {
         if _plugins == null then
-          Native.scalaplugin_pin_self()
           Native.scalaplugin_init()
           if _plugins == null then _plugins = IndexedSeq.empty
       }

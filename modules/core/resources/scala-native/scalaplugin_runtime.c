@@ -25,6 +25,7 @@
 
 extern int main(int, char **) __attribute__((weak));
 extern void scalanative_GC_set_mutator_thread_state(int);
+void scalaplugin_pin_self(void);
 
 __attribute__((weak)) int ScalaNativeInit(void) {
     static char *argv[] = {"scalaplugin", NULL};
@@ -32,6 +33,9 @@ __attribute__((weak)) int ScalaNativeInit(void) {
     if (main != NULL)
         r = main(1, argv);
     scalanative_GC_set_mutator_thread_state(1 /* Unmanaged */);
+    // Once the runtime runs, unmapping the library would leave its threads, thread-exit
+    // callbacks (FLS on Windows) and exception handlers pointing at freed code.
+    scalaplugin_pin_self();
     return r;
 }
 
