@@ -1,0 +1,91 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest, windows-11-arm]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lolgab/scalino/setup-scalino@main
+
+      - name: Unit tests
+        run: |
+          scalino test modules/core
+          scalino test modules/lv2
+
+      - name: Build the bundles for this machine
+        run: |
+          scalino package tools/bundle -o tools/bundle/bundle
+          tools/bundle/bundle examples/gain --name "Scala Gain" --targets host --out dist
+          tools/bundle/bundle examples/synth --name "Scala Synth" --targets host --out dist
+
+      - name: Build the VST3 validator
+        run: |
+          git clone --depth 1 --recursive --shallow-submodules https://github.com/steinbergmedia/vst3sdk.git "$RUNNER_TEMP/vst3sdk"
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y libx11-dev pkg-config libgtkmm-3.0-dev lilv-utils; fi
+          extra=()
+          if [ "$RUNNER_OS" = macOS ]; then extra=(-DXCODE_VERSION=16.0); fi
+          cmake -S "$RUNNER_TEMP/vst3sdk" -B "$RUNNER_TEMP/vst3build" -DCMAKE_BUILD_TYPE=Release \
+            -DSMTG_ENABLE_VSTGUI_SUPPORT=OFF -DSMTG_ENABLE_VST3_PLUGIN_EXAMPLES=OFF \
+            -DSMTG_ENABLE_VST3_HOSTING_EXAMPLES=ON -DSMTG_RUN_VST_VALIDATOR=OFF -DSMTG_CREATE_PLUGIN_LINK=OFF "${extra[@]}"
+          cmake --build "$RUNNER_TEMP/vst3build" --config Release --target validator
+          echo "VALIDATOR=$(find "$RUNNER_TEMP/vst3build" -name 'validator' -type f -o -name 'validator.exe' -type f | head -1)" >> "$GITHUB_ENV"
+
+      - name: VST3 validator
+        run: |
+          "$VALIDATOR" "dist/Scala Gain.vst3"
+          "$VALIDATOR" "dist/Scala Synth.vst3"
+
+      - name: LV2 (lilv)
+        if: runner.os == 'Linux'
+        run: |
+          python3 - <<'PY'
+          import wave, struct, math
+          w = wave.open('in.wav', 'wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000)
+          w.writeframes(b''.join(struct.pack('<hh', int(16000*math.sin(2*math.pi*440*i/48000)), 0) for i in range(48000)))
+          w.close()
+          PY
+          LV2_PATH="dist/lv2/$(uname -m)-unknown-linux-gnu" lv2apply -i in.wav -o out.wav -c gain -6.0206 \
+            https://github.com/lolgab/scalaplugin/io.github.scalaplugin.gain
+          python3 - <<'PY'
+          import wave, struct
+          def rd(f):
+            w = wave.open(f); d = w.readframes(w.getnframes()); return struct.unpack('<%dh' % (len(d)//2), d)
+          a, b = rd('in.wav'), rd('out.wav')
+          err = max(abs(a[i]*0.5 - b[i]) for i in range(len(a)))
+          print('max error', err); assert err <= 1
+          PY
+
+      - name: LV2 MIDI host (4 threads)
+        if: runner.os != 'Windows'
+        run: |
+          cc tests/hosts/lv2_midi_host.c -o lv2_midi_host -ldl -lpthread -lm
+          ./lv2_midi_host "$(find dist/lv2 -name 'scala-synth.so' -o -name 'scala-synth.dylib' | head -1)" 2 7 6
+
+  cross:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: lolgab/scalino/setup-scalino@main
+      - name: Build every target from one machine
+        run: |
+          scalino sysroot build x86_64-pc-windows-gnu aarch64-pc-windows-gnu
+          scalino package tools/bundle -o tools/bundle/bundle
+          tools/bundle/bundle examples/gain --name "Scala Gain" --targets all --out dist
+          tools/bundle/bundle examples/synth --name "Scala Synth" --targets all --out dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bundles
+          path: |
+            dist/*.vst3
+            dist/lv2
