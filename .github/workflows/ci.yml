@@ -9,7 +9,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest, windows-11-arm]
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-15, windows-latest, windows-11-arm]
     runs-on: ${{ matrix.os }}
     defaults:
       run:
@@ -83,7 +83,7 @@ jobs:
           ./vst3_midi_host "$(find "dist/Scala Synth.vst3/Contents" -type f \( -path '*/MacOS/*' -o -path "*/$(uname -m)-linux/*" \) | head -1)"
 
   cross:
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - uses: lolgab/scalino/setup-scalino@main
