@@ -41,7 +41,7 @@ final class Vst3View(owner: Vst3Instance, editor: Editor):
     if n == 0 then
       if isOpen then removed()
       setFrame(null)
-      if owner.view eq this then owner.view = null
+      if owner.view.contains(this) then owner.view = None
       views.remove(handle)
       Mem.free(native)
     n

@@ -36,6 +36,9 @@ sealed abstract class Param(val id: String, val name: String, val unit: String):
 
   def automatable: Boolean = true
 
+  /** Whether this is the plugin's bypass switch, see [[BoolParam.bypass]]. */
+  def isBypass: Boolean = false
+
   private[scalaplugin] var index: Int = -1
   private val bits = new AtomicLong(java.lang.Double.doubleToRawLongBits(default))
 
@@ -67,6 +70,11 @@ object Param:
     var h = 0x811c9dc5
     for c <- s.getBytes("UTF-8") do h = (h ^ (c & 0xff)) * 0x01000193
     h & 0x7fffffff
+
+  /** ParamIDs the VST3 wrapper keeps for MIDI controllers (`IMidiMapping`): 16 channels x 130 controllers. */
+  final val ReservedHashBase = 0x7fff0000
+
+  def isReservedHash(h: Int): Boolean = h >= ReservedHashBase
 
   private[scalaplugin] def clamp01(n: Double): Double = if n.isNaN || n < 0 then 0 else if n > 1 then 1 else n
 
@@ -135,8 +143,13 @@ final class IntParam(
   def format(plain: Double): String = math.round(clamp(plain)).toString
   def parse(text: String): Option[Double] = text.trim.stripSuffix(unit).trim.toIntOption.map(i => clamp(i.toDouble))
 
-final class BoolParam(id: String, name: String, val defaultBool: Boolean, override val automatable: Boolean = true)
-    extends Param(id, name, ""):
+final class BoolParam(
+    id: String,
+    name: String,
+    val defaultBool: Boolean,
+    override val automatable: Boolean = true,
+    override val isBypass: Boolean = false
+) extends Param(id, name, ""):
   def min: Double = 0
   def max: Double = 1
   def default: Double = if defaultBool then 1 else 0
@@ -149,6 +162,13 @@ final class BoolParam(id: String, name: String, val defaultBool: Boolean, overri
     case "on" | "true" | "1" | "yes"  => Some(1)
     case "off" | "false" | "0" | "no" => Some(0)
     case _                            => None
+
+object BoolParam:
+  /** The plugin's bypass switch. Hosts show it as their bypass button (VST3 `kIsBypass`, LV2 `lv2:enabled`), and while
+    * it is on the framework calls [[AudioPlugin.processBypassed]] instead of `process`.
+    */
+  def bypass(id: String = "bypass", name: String = "Bypass"): BoolParam =
+    BoolParam(id, name, defaultBool = false, isBypass = true)
 
 final class ChoiceParam(
     id: String,

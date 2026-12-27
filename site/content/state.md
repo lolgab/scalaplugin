@@ -1,7 +1,7 @@
 ---
 title: State
 section: Guide
-order: 4
+order: 5
 description: How plugin state is saved in projects and presets, and how to add and version your own data.
 ---
 # State

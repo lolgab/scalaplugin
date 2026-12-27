@@ -24,20 +24,32 @@ The wrapper implements the VST3 COM interfaces in Scala, with no SDK code linked
 
 ## Single component
 
-One object implements `IComponent`, `IAudioProcessor`, `IEditController` and `IProcessContextRequirements`, the way the SDK's `SingleComponentEffect` does. Hosts see the processor and the controller as "united". Parameters are shared directly, so the controller and the processor never exchange messages.
+One object implements `IComponent`, `IAudioProcessor`, `IEditController` and `IProcessContextRequirements`, plus `IMidiMapping` when the plugin takes MIDI and `IUnitInfo` when it has presets, the way the SDK's `SingleComponentEffect` does. Hosts see the processor and the controller as "united". Parameters are shared directly, so the controller and the processor never exchange messages.
 
 ## Bus arrangements
 
 `setBusArrangements` accepts only the declared channel counts. Hosts that ask for mono on a stereo plugin are refused and fall back to the declared layout.
 
+## Parameters the wrapper adds
+
+The edit controller lists the plugin's parameters first, then these, with ids in a range plugin parameter ids cannot hash to (`Param.ReservedHashBase` and up):
+
+| Parameters | When | Flags | Turned into |
+|---|---|---|---|
+| one per MIDI channel and controller: CC 0-127, channel pressure, pitch bend (2080) | `midiInput` | `kIsReadOnly`, `kIsHidden` | `ControlChange`, `ChannelPressure` and `PitchBend` events, at the change's sample |
+| `Program` | the plugin has presets | `kIsProgramChange`, `kIsList` | `applyPreset`; on the controller side, `restartComponent(kParamValuesChanged)` so the host reads the new values |
+
+`IMidiMapping::getMidiControllerAssignment` names the MIDI parameters, the way JUCE does it. `IUnitInfo` describes one root unit whose program list holds the presets.
+
+The bypass parameter gets `kIsBypass`, and the framework calls `processBypassed` while it is on.
+
 ## Not supported yet
 
-- MIDI controllers, pitch bend and channel pressure. They need `IMidiMapping` and hidden parameters.
 - Note expression, and MIDI or event output.
 - 64-bit processing (`kSample64`); hosts convert.
-- A bypass parameter (`kIsBypass`), program lists, and units (`IUnitInfo`).
+- Program data (`IProgramListData`) and sub-units.
 
-The validator reports the missing bypass, MIDI mapping and 64-bit support as warnings, not failures.
+The validator reports the missing 64-bit support as a warning, not a failure.
 
 ## Files
 

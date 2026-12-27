@@ -1,7 +1,7 @@
 ---
 title: Testing
 section: Guide
-order: 7
+order: 8
 description: Unit tests, Steinberg's VST3 validator, lilv for LV2, the C test hosts, Linux checks in Docker and CI.
 ---
 # Testing
@@ -42,13 +42,25 @@ lv2apply -i in.wav -o out.wav -c gain -6.0206 https://github.com/lolgab/scalaplu
 
 `lv2apply` gives no `urid:map`, so the wrapper uses a private URID table there.
 
-## MIDI and threads: the C test host
+## MIDI and threads: the C test hosts
 
 `tests/hosts/lv2_midi_host.c` loads an LV2 binary directly. It then runs four instances on four threads of its own, so the Scala runtime has to adopt threads it did not create. Each instance gets a note on and a note off. The test fails if an instance stays silent while the note is held, or still sounds after the release.
 
 ```sh
 cc tests/hosts/lv2_midi_host.c -o lv2_midi_host -ldl -lpthread -lm
-./lv2_midi_host dist/lv2/<triple>/scala-synth.lv2/scala-synth.so 2 7 6   # outputs, events port, latency port
+./lv2_midi_host dist/lv2/<triple>/scala-synth.lv2/scala-synth.so 2 11 10   # outputs, events port, latency port
+```
+
+`tests/hosts/vst3_midi_host.c` covers what the VST3 validator does not:
+
+- `IMidiMapping` names a hidden parameter for each MIDI controller, and the controller lists it;
+- the program change parameter applies a preset (the synth's "Pluck" sets the cut-off to 2500 Hz);
+- a pitch bend sent the way hosts send it, as a change of the mapped parameter, bends a held note by two semitones
+  up and down (measured from the output's zero crossings).
+
+```sh
+cc tests/hosts/vst3_midi_host.c -o vst3_midi_host -ldl -lm
+./vst3_midi_host "dist/Scala Synth.vst3/Contents/MacOS/ScalaSynth"    # or Contents/<arch>-linux/Scala Synth.so
 ```
 
 ## Linux from a Mac
@@ -66,6 +78,7 @@ docker run --rm --platform linux/amd64 -v "$PWD/dist":/dist debian:12 ...
 - runs the unit tests;
 - builds the examples for that machine;
 - builds the validator from the SDK and validates both bundles;
-- on Linux, runs lilv and the MIDI host as well.
+- on Linux, runs lilv (including the bypass) as well;
+- on Linux and macOS, runs both C test hosts.
 
 A separate job builds every target from macOS and uploads the bundles.

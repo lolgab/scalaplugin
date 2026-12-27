@@ -14,6 +14,7 @@ object Lv2Turtle:
       |@prefix midi: <http://lv2plug.in/ns/ext/midi#> .
       |@prefix opts: <http://lv2plug.in/ns/ext/options#> .
       |@prefix pprops: <http://lv2plug.in/ns/ext/port-props#> .
+      |@prefix pset: <http://lv2plug.in/ns/ext/presets#> .
       |@prefix rdf: <http://www.w3.org/1999/02/22-rdf-syntax-ns#> .
       |@prefix rdfs: <http://www.w3.org/2000/01/rdf-schema#> .
       |@prefix state: <http://lv2plug.in/ns/ext/state#> .
@@ -25,17 +26,44 @@ object Lv2Turtle:
   /** The metadata generator: `binary=<file name of the library in the bundle>`. */
   val generator: Metadata.Generator = (plugins, dir, options) =>
     val binary = options.getOrElse("binary", sys.error("lv2: missing binary=<library file name>"))
-    Metadata.writeString(dir.resolve("manifest.ttl"), manifest(plugins.map(_.info), binary))
+    Metadata.writeString(dir.resolve("manifest.ttl"), manifest(plugins, binary))
     Metadata.writeString(dir.resolve("plugins.ttl"), plugins.map(describe).mkString(Prefixes + "\n", "\n", ""))
+    if plugins.exists(_.prototype.presets.nonEmpty) then
+      Metadata.writeString(dir.resolve("presets.ttl"), plugins.map(presets).mkString(Prefixes + "\n", "", ""))
 
-  def manifest(plugins: Seq[PluginInfo], binary: String): String =
+  def manifest(plugins: Seq[PluginDescriptor], binary: String): String =
     val sb = StringBuilder(Prefixes).append('\n')
-    for p <- plugins do
-      sb.append(s"<${p.lv2PluginUri}>\n")
+    for d <- plugins do
+      val uri = d.info.lv2PluginUri
+      sb.append(s"<$uri>\n")
       sb.append("    a lv2:Plugin ;\n")
       sb.append(s"    lv2:binary <$binary> ;\n")
       sb.append("    rdfs:seeAlso <plugins.ttl> .\n\n")
+      for presetUri <- presetUris(d) do
+        sb.append(s"<$presetUri>\n    a pset:Preset ;\n    lv2:appliesTo <$uri> ;\n    rdfs:seeAlso <presets.ttl> .\n\n")
     sb.toString
+
+  /** One URI per preset, from its name, so that renaming another preset or reordering keeps hosts' references. */
+  def presetUris(d: PluginDescriptor): IndexedSeq[String] =
+    val slugs = d.prototype.presets.map(_.name.toLowerCase.map(c => if c.isLetterOrDigit then c else '-'))
+    slugs.zipWithIndex.map { (slug, i) =>
+      val unique = if slugs.count(_ == slug) > 1 then s"$slug-$i" else slug
+      s"${d.info.lv2PluginUri}#preset-$unique"
+    }
+
+  /** The presets of a plugin as `pset:Preset`s that set its control ports. */
+  def presets(d: PluginDescriptor): String =
+    val params = d.params
+    d.prototype.presets.zip(presetUris(d)).map { (preset, uri) =>
+      val ports = params.flatMap { p =>
+        preset.valuesById.get(p.id).map { v =>
+          val value = if p.isBypass then 1 - p.clamp(v) else p.clamp(v) // the "enabled" port is inverted
+          s"[ lv2:symbol ${str(p.id)} ; pset:value ${num(value)} ]"
+        }
+      }
+      val portLine = if ports.isEmpty then "" else ports.mkString(" ;\n    lv2:port ", " , ", "")
+      s"<$uri>\n    a pset:Preset ;\n    lv2:appliesTo <${d.info.lv2PluginUri}> ;\n    rdfs:label ${str(preset.name)}$portLine .\n\n"
+    }.mkString
 
   def describe(d: PluginDescriptor): String =
     val info = d.info
@@ -65,7 +93,10 @@ object Lv2Turtle:
     for ((sym, name, input), i) <- ports.audioPorts.zipWithIndex do
       val extra = if optional(i) then Seq("lv2:portProperty lv2:connectionOptional") else Nil
       portDescs += port(i, if input then "lv2:InputPort, lv2:AudioPort" else "lv2:OutputPort, lv2:AudioPort", sym, name, extra)
-    for (p, i) <- params.zipWithIndex do portDescs += port(ports.controlIn + i, "lv2:InputPort, lv2:ControlPort", p.id, p.name, control(p))
+    for (p, i) <- params.zipWithIndex do
+      // LV2 has an "enabled" port where VST3 has bypass: the port is the parameter inverted
+      val name = if p.isBypass then "Enabled" else p.name
+      portDescs += port(ports.controlIn + i, "lv2:InputPort, lv2:ControlPort", p.id, name, control(p))
     portDescs += port(
       ports.latency,
       "lv2:OutputPort, lv2:ControlPort",
@@ -93,7 +124,17 @@ object Lv2Turtle:
     val props = Seq(s"a $classes", s"lv2:index $index", s"lv2:symbol ${str(symbol)}", s"lv2:name ${str(name)}") ++ extra
     props.mkString("[\n        ", " ;\n        ", "\n    ]")
 
-  private def control(p: Param): Seq[String] =
+  private def control(p: Param): Seq[String] = if p.isBypass then enabled(p) else regular(p)
+
+  private def enabled(p: Param): Seq[String] = Seq(
+    s"lv2:default ${num(1 - p.default)}",
+    "lv2:minimum 0.0",
+    "lv2:maximum 1.0",
+    "lv2:designation lv2:enabled",
+    "lv2:portProperty lv2:toggled"
+  )
+
+  private def regular(p: Param): Seq[String] =
     val base = Seq(s"lv2:default ${num(p.default)}", s"lv2:minimum ${num(p.min)}", s"lv2:maximum ${num(p.max)}")
     val props = Seq.newBuilder[String]
     p match

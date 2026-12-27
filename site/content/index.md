@@ -36,20 +36,17 @@ final class Gain extends AudioPlugin:
     smoother.reset(Db.toGain(gain.value))
 
   def process(buffer: AudioBuffer, events: Events, transport: Transport): Unit =
-    smoother.setTarget(Db.toGain(gain.value))
-    var i = 0
-    while i < buffer.frames do
+    smoother.target = Db.toGain(gain.value)
+    buffer.copyInputsToOutputs()
+    for i <- buffer.indices do
       val g = smoother.next().toFloat
-      buffer.out(0)(i) = buffer.in(0)(i) * g
-      buffer.out(1)(i) = buffer.in(1)(i) * g
-      i += 1
+      for ch <- buffer.outChannels do buffer.out(ch)(i) *= g
 
 object Gain:
   val descriptor = PluginDescriptor(PluginInfo(id = "com.example.gain", name = "Gain", vendor = "Example"))(Gain())
 
 object Plugins extends PluginLibrary(Gain.descriptor):
   @exported("scalaplugin_init") def init(): Unit = install()
-  def main(args: Array[String]): Unit = cli(args)
 ```
 
 [Getting started](getting-started.md) walks through it line by line.

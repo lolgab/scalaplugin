@@ -16,6 +16,8 @@ import Vst3Abi.*
   * 16 IEditController*              (with IPluginBase)
   * 24 IProcessContextRequirements*
   * 32 handle of this Scala object
+  * 40 IMidiMapping*                 (plugins that take MIDI)
+  * 48 IUnitInfo*                    (plugins with presets: the program list)
   * }}}
   */
 final class Vst3Instance(val descriptor: PluginDescriptor):
@@ -26,39 +28,52 @@ final class Vst3Instance(val descriptor: PluginDescriptor):
   private val params = plugin.params
   private val refs = AtomicInteger(0)
 
-  // ParamID -> parameter index, by binary search over sorted ids (allocation free on the audio thread)
-  private val (sortedIds, sortedIndex) =
-    val pairs = params.map(p => (p.hashId, p.index)).sortBy(_._1)
-    (pairs.map(_._1).toArray, pairs.map(_._2).toArray)
+  private val presets = plugin.presets
+  plugin.preparePresets()
+
+  /** What the edit controller lists: the plugin's parameters, then the program change, then the MIDI controllers. */
+  val controllerParams: IndexedSeq[ControllerParam] =
+    params.map(PluginParam(_)) ++
+      Option.when(presets.nonEmpty)(ProgramParam(plugin)) ++
+      (if info.midiInput then (0 until MidiControllers.Count).map(MidiControllerParam(_)) else Nil)
+
+  // ParamID -> parameter, by binary search over sorted ids (allocation free on the audio thread)
+  private val (sortedIds, sortedParams) =
+    val sorted = controllerParams.sortBy(_.id)
+    (sorted.map(_.id).toArray, sorted.toArray)
+
+  /** The parameter with VST3 id `id`, or -1, as an index into the sorted ids. */
+  private def find(id: Int): Int =
+    val i = java.util.Arrays.binarySearch(sortedIds, id)
+    if i < 0 then -1 else i
+
+  def paramById(id: Int): Option[ControllerParam] =
+    val i = find(id)
+    Option.when(i >= 0)(sortedParams(i))
 
   private val buffer = AudioBuffer(info.buses)
   private val events = Events()
   private val transport = Transport()
-  private val eventBuf = Mem.calloc(Event.Size)
+  private val eventBuf = Mem.calloc(EventStruct.Size)
   private var sampleRate = 44100.0
   private var maxBlock = 1024
   private var initialized = false
   @volatile private var handler: Ptr[Byte] = null // IComponentHandler
   private[vst3] var hostContext: Ptr[Byte] = null
-  @volatile private[vst3] var view: Vst3View = null
+  @volatile private[vst3] var view: Option[Vst3View] = None
 
-  val native: Ptr[Byte] = Mem.calloc(40)
+  val native: Ptr[Byte] = Mem.calloc(56)
   private val handle = instances.add(this)
   Mem.setPtr(native, 0, Vtables.component)
   Mem.setPtr(native, 8, Vtables.processor)
   Mem.setPtr(native, 16, Vtables.controller)
   Mem.setPtr(native, 24, Vtables.contextRequirements)
   Mem.setPtr(native, 32, handle)
+  Mem.setPtr(native, 40, Vtables.midiMapping)
+  Mem.setPtr(native, 48, Vtables.unitInfo)
 
   plugin.host = Vst3Host(this)
 
-  def indexOf(id: Int): Int =
-    val i = java.util.Arrays.binarySearch(sortedIds, id)
-    if i < 0 then -1 else sortedIndex(i)
-
-  def paramById(id: Int): Param =
-    val i = indexOf(id)
-    if i < 0 then null else params(i)
 
   // ---- FUnknown ----
 
@@ -68,6 +83,8 @@ final class Vst3Instance(val descriptor: PluginDescriptor):
       else if sameUid(iid, IAudioProcessor) then 8
       else if sameUid(iid, IEditController) then 16
       else if sameUid(iid, IProcessContextRequirements) then 24
+      else if sameUid(iid, IMidiMapping) && info.midiInput then 40
+      else if sameUid(iid, IUnitInfo) && presets.nonEmpty then 48
       else -1
     if off < 0 then
       !obj = null
@@ -200,7 +217,8 @@ final class Vst3Instance(val descriptor: PluginDescriptor):
         readEvents(Mem.ptr(data, ProcessData.inputEvents))
         readContext(Mem.ptr(data, ProcessData.processContext))
         connect(data, frames)
-        plugin.process(buffer, events, transport)
+        if plugin.bypassed then plugin.processBypassed(buffer, events, transport)
+        else plugin.process(buffer, events, transport)
       kResultOk
 
   private def readParamChanges(changes: Ptr[Byte]): Unit =
@@ -214,19 +232,20 @@ final class Vst3Instance(val descriptor: PluginDescriptor):
         val queue = getData(changes, q)
         if queue != null then
           val id = CFuncPtr.fromPtr[CFuncPtr1[Ptr[Byte], CInt]](method(queue, 3)).apply(queue)
-          val idx = indexOf(id)
-          if idx >= 0 then
-            val p = params(idx)
-            val points = CFuncPtr.fromPtr[CFuncPtr1[Ptr[Byte], CInt]](method(queue, 4)).apply(queue)
-            val getPoint = CFuncPtr.fromPtr[CFuncPtr4[Ptr[Byte], CInt, Ptr[CInt], Ptr[CDouble], CInt]](method(queue, 5))
-            var i = 0
-            var last = Double.NaN
-            while i < points do
+          val points = CFuncPtr.fromPtr[CFuncPtr1[Ptr[Byte], CInt]](method(queue, 4)).apply(queue)
+          val getPoint = CFuncPtr.fromPtr[CFuncPtr4[Ptr[Byte], CInt, Ptr[CInt], Ptr[CDouble], CInt]](method(queue, 5))
+          val found = find(id)
+          if found >= 0 then
+            val target = sortedParams(found)
+            for i <- Indices(points) do
               if getPoint(queue, i, offset, value) == kResultOk then
-                last = p.fromNormalized(!value)
-                events.add(EventKind.ParamChange, math.max(0, !offset), 0, idx, last.toFloat)
-              i += 1
-            if !last.isNaN then p.value = last
+                val time = math.max(0, !offset)
+                target.normalized = !value
+                target match
+                  case p: PluginParam =>
+                    events.add(EventKind.ParamChange, time, 0, p.param.index, p.param.value.toFloat)
+                  case m: MidiControllerParam => MidiControllers.addEvent(events, m.index, time, !value)
+                  case _: ProgramParam        => () // the preset is applied: its parameters changed
         q += 1
 
   private def readEvents(list: Ptr[Byte]): Unit =
@@ -234,12 +253,12 @@ final class Vst3Instance(val descriptor: PluginDescriptor):
       val count = CFuncPtr.fromPtr[CFuncPtr1[Ptr[Byte], CInt]](method(list, 3)).apply(list)
       val getEvent = CFuncPtr.fromPtr[CFuncPtr3[Ptr[Byte], CInt, Ptr[Byte], CInt]](method(list, 4))
       val e = eventBuf
-      val b = e + Event.body
+      val b = e + EventStruct.body
       var i = 0
       while i < count do
         if getEvent(list, i, e) == kResultOk then
-          val t = math.max(0, Mem.i32(e, Event.sampleOffset))
-          (Mem.i16(e, Event.tpe) & 0xffff) match
+          val t = math.max(0, Mem.i32(e, EventStruct.sampleOffset))
+          (Mem.i16(e, EventStruct.tpe) & 0xffff) match
             case `kNoteOnEvent` =>
               // NoteOnEvent: channel i16, pitch i16, tuning f32, velocity f32, length i32, noteId i32
               val vel = Mem.f32(b, 8)
@@ -263,22 +282,18 @@ final class Vst3Instance(val descriptor: PluginDescriptor):
       transport.playing = (state & kPlaying) != 0
       transport.recording = (state & kRecording) != 0
       transport.looping = (state & kCycleActive) != 0
-      transport.hasSamplePosition = true
-      transport.samplePosition = Mem.i64(ctx, C.projectTimeSamples)
-      if (state & kTempoValid) != 0 then
-        transport.hasTempo = true; transport.tempo = Mem.f64(ctx, C.tempo)
+      transport.samplePosition = OptLong(Mem.i64(ctx, C.projectTimeSamples))
+      if (state & kTempoValid) != 0 then transport.tempo = OptDouble(Mem.f64(ctx, C.tempo))
       if (state & kTimeSigValid) != 0 then
-        transport.hasTimeSignature = true
-        transport.timeSigNumerator = Mem.i32(ctx, C.timeSigNumerator)
-        transport.timeSigDenominator = Mem.i32(ctx, C.timeSigDenominator)
-      if (state & kProjectTimeMusicValid) != 0 then
-        transport.hasPpqPosition = true; transport.ppqPosition = Mem.f64(ctx, C.projectTimeMusic)
-      if (state & kBarPositionValid) != 0 then
-        transport.hasBarStart = true; transport.barStartPpq = Mem.f64(ctx, C.barPositionMusic)
-      if (state & kCycleValid) != 0 then
-        transport.hasLoop = true
-        transport.loopStartPpq = Mem.f64(ctx, C.cycleStartMusic)
-        transport.loopEndPpq = Mem.f64(ctx, C.cycleEndMusic)
+        transport.setTimeSignature(Mem.i32(ctx, C.timeSigNumerator), Mem.i32(ctx, C.timeSigDenominator))
+      else transport.clearTimeSignature()
+      if (state & kProjectTimeMusicValid) != 0 then transport.ppqPosition = OptDouble(Mem.f64(ctx, C.projectTimeMusic))
+      if (state & kBarPositionValid) != 0 then transport.barStartPpq = OptDouble(Mem.f64(ctx, C.barPositionMusic))
+      if (state & kCycleValid) != 0 then transport.setLoop(Mem.f64(ctx, C.cycleStartMusic), Mem.f64(ctx, C.cycleEndMusic))
+      else transport.clearLoop()
+    else
+      transport.clearTimeSignature()
+      transport.clearLoop()
 
   /** Points the [[AudioBuffer]] at the host's channels; buses or channels the host left out read as null. */
   private def connect(data: Ptr[Byte], frames: Int): Unit =
@@ -316,57 +331,88 @@ final class Vst3Instance(val descriptor: PluginDescriptor):
   // ---- IEditController ----
 
   def getParameterInfo(index: Int, out: Ptr[Byte]): Int =
-    if index < 0 || index >= params.size then kInvalidArgument
+    if index < 0 || index >= controllerParams.size then kInvalidArgument
     else
-      val p = params(index)
       import ParameterInfo as P
-      Mem.setI32(out, P.id, p.hashId)
-      Mem.writeUtf16(p.name, out + P.title, 128)
-      Mem.writeUtf16(p.name, out + P.shortTitle, 128)
-      Mem.writeUtf16(p.unit, out + P.units, 128)
+      val p = controllerParams(index)
+      Mem.setI32(out, P.id, p.id)
+      Mem.writeUtf16(p.title, out + P.title, 128)
+      Mem.writeUtf16(p.title, out + P.shortTitle, 128)
+      Mem.writeUtf16(p.units, out + P.units, 128)
       Mem.setI32(out, P.stepCount, p.stepCount)
-      Mem.setF64(out, P.defaultNormalizedValue, p.toNormalized(p.default))
-      Mem.setI32(out, P.unitId, 0)
-      val list = p match
-        case _: ChoiceParam => kIsList
-        case _              => 0
-      Mem.setI32(out, P.flags, (if p.automatable then kCanAutomate else 0) | list)
+      Mem.setF64(out, P.defaultNormalizedValue, p.defaultNormalized)
+      Mem.setI32(out, P.unitId, 0) // the root unit
+      Mem.setI32(out, P.flags, p.flags)
       kResultOk
 
   def getParamStringByValue(id: Int, normalized: Double, out: Ptr[Byte]): Int =
-    val p = paramById(id)
-    if p == null then kInvalidArgument
-    else
-      Mem.writeUtf16(p.format(p.fromNormalized(normalized)), out, 128)
-      kResultOk
+    paramById(id) match
+      case Some(p) =>
+        Mem.writeUtf16(p.format(normalized), out, 128)
+        kResultOk
+      case None => kInvalidArgument
 
   def getParamValueByString(id: Int, text: Ptr[Byte], out: Ptr[CDouble]): Int =
-    val p = paramById(id)
-    if p == null || text == null then kInvalidArgument
+    if text == null then kInvalidArgument
     else
-      p.parse(Mem.readUtf16(text)) match
-        case Some(v) =>
-          !out = p.toNormalized(v)
+      paramById(id).flatMap(_.parse(Mem.readUtf16(text))) match
+        case Some(n) =>
+          !out = n
           kResultOk
         case None => kResultFalse
 
-  def toPlain(id: Int, n: Double): Double =
-    val p = paramById(id)
-    if p == null then n else p.fromNormalized(n)
+  def toPlain(id: Int, n: Double): Double = paramById(id).fold(n)(_.toPlain(n))
 
-  def toNormalized(id: Int, v: Double): Double =
-    val p = paramById(id)
-    if p == null then v else p.toNormalized(v)
+  def toNormalized(id: Int, v: Double): Double = paramById(id).fold(v)(_.toNormalized(v))
 
-  def getParamNormalized(id: Int): Double =
-    val p = paramById(id)
-    if p == null then 0 else p.normalized
+  def getParamNormalized(id: Int): Double = paramById(id).fold(0.0)(_.normalized)
 
   def setParamNormalized(id: Int, n: Double): Int =
-    val p = paramById(id)
-    if p == null then kInvalidArgument
+    paramById(id) match
+      case Some(p) =>
+        p.normalized = n
+        // a new program changed other parameters: the host reads them again
+        if p.isInstanceOf[ProgramParam] then restartComponent(kParamValuesChanged)
+        kResultOk
+      case None => kInvalidArgument
+
+  // ---- IMidiMapping ----
+
+  def getMidiControllerAssignment(bus: Int, channel: Int, controller: Int, id: Ptr[CInt]): Int =
+    if info.midiInput && bus == 0 && channel >= 0 && channel < MidiControllers.Channels &&
+      controller >= 0 && controller < MidiControllers.PerChannel
+    then
+      !id = MidiControllers.id(MidiControllers.index(channel, controller))
+      kResultTrue
+    else kResultFalse
+
+  // ---- IUnitInfo: one root unit with the factory presets as its program list ----
+
+  def getUnitCount: Int = 1
+
+  def getUnitInfo(index: Int, out: Ptr[Byte]): Int =
+    if index != 0 then kInvalidArgument
     else
-      p.normalized = n
+      Mem.setI32(out, UnitInfo.id, 0)
+      Mem.setI32(out, UnitInfo.parentUnitId, -1)
+      Mem.writeUtf16("Root", out + UnitInfo.name, 128)
+      Mem.setI32(out, UnitInfo.programListId, if presets.nonEmpty then ProgramParam.ListId else -1)
+      kResultOk
+
+  def getProgramListCount: Int = if presets.nonEmpty then 1 else 0
+
+  def getProgramListInfo(index: Int, out: Ptr[Byte]): Int =
+    if index != 0 || presets.isEmpty then kInvalidArgument
+    else
+      Mem.setI32(out, ProgramListInfo.id, ProgramParam.ListId)
+      Mem.writeUtf16("Presets", out + ProgramListInfo.name, 128)
+      Mem.setI32(out, ProgramListInfo.programCount, presets.size)
+      kResultOk
+
+  def getProgramName(listId: Int, index: Int, out: Ptr[Byte]): Int =
+    if listId != ProgramParam.ListId || index < 0 || index >= presets.size then kInvalidArgument
+    else
+      Mem.writeUtf16(presets(index).name, out, 128)
       kResultOk
 
   def setHandler(h: Ptr[Byte]): Int =
@@ -383,7 +429,7 @@ final class Vst3Instance(val descriptor: PluginDescriptor):
       plugin.createEditor() match
         case Some(editor) =>
           val v = Vst3View(this, editor)
-          view = v
+          view = Some(v)
           v.addRef()
           v.native
         case None => null
@@ -441,9 +487,7 @@ private final class Vst3Host(inst: Vst3Instance) extends PluginHost:
     inst.performEdit(p.hashId, p.toNormalized(plain))
   def endEdit(p: Param): Unit = inst.endEdit(p.hashId)
   def latencyChanged(): Unit = inst.restartComponent(Vst3Abi.kLatencyChanged)
-  def requestEditorResize(width: Int, height: Int): Boolean =
-    val v = inst.view
-    v != null && v.requestResize(width, height)
+  def requestEditorResize(width: Int, height: Int): Boolean = inst.view.exists(_.requestResize(width, height))
 
 /** IBStream helpers: read(buffer, n, &read) is method 3, write(buffer, n, &written) method 4. */
 private object Streams:

@@ -15,7 +15,7 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: lolgab/scalino/setup-scalino@main
 
       - name: Unit tests
@@ -55,27 +55,37 @@ jobs:
           w.writeframes(b''.join(struct.pack('<hh', int(16000*math.sin(2*math.pi*440*i/48000)), 0) for i in range(48000)))
           w.close()
           PY
-          LV2_PATH="$PWD/dist/lv2/$(uname -m)-unknown-linux-gnu" lv2apply -i in.wav -o out.wav -c gain -6.0206 \
+          export LV2_PATH="$PWD/dist/lv2/$(uname -m)-unknown-linux-gnu"
+          lv2apply -i in.wav -o out.wav -c gain -6.0206 https://github.com/lolgab/scalaplugin/io.github.scalaplugin.gain
+          # the bypass parameter is LV2's "enabled" port: 0 passes the input through
+          lv2apply -i in.wav -o bypassed.wav -c gain -6.0206 -c bypass 0 \
             https://github.com/lolgab/scalaplugin/io.github.scalaplugin.gain
           python3 - <<'PY'
           import wave, struct
           def rd(f):
             w = wave.open(f); d = w.readframes(w.getnframes()); return struct.unpack('<%dh' % (len(d)//2), d)
-          a, b = rd('in.wav'), rd('out.wav')
+          a, b, c = rd('in.wav'), rd('out.wav'), rd('bypassed.wav')
           err = max(abs(a[i]*0.5 - b[i]) for i in range(len(a)))
           print('max error', err); assert err <= 1
+          assert a == c, 'bypass changed the signal'
           PY
 
       - name: LV2 MIDI host (4 threads)
         if: runner.os != 'Windows'
         run: |
           cc tests/hosts/lv2_midi_host.c -o lv2_midi_host -ldl -lpthread -lm
-          ./lv2_midi_host "$(find dist/lv2 -name 'scala-synth.so' -o -name 'scala-synth.dylib' | head -1)" 2 7 6
+          ./lv2_midi_host "$(find dist/lv2 -name 'scala-synth.so' -o -name 'scala-synth.dylib' | head -1)" 2 11 10
+
+      - name: VST3 MIDI controllers (IMidiMapping, pitch bend)
+        if: runner.os != 'Windows'
+        run: |
+          cc tests/hosts/vst3_midi_host.c -o vst3_midi_host -ldl -lm
+          ./vst3_midi_host "$(find "dist/Scala Synth.vst3/Contents" -type f \( -path '*/MacOS/*' -o -path "*/$(uname -m)-linux/*" \) | head -1)"
 
   cross:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: lolgab/scalino/setup-scalino@main
       - name: Build every target from one machine
         run: |
@@ -83,7 +93,7 @@ jobs:
           scalino package tools/bundle -o tools/bundle/bundle
           tools/bundle/bundle examples/gain --name "Scala Gain" --targets all --out dist
           tools/bundle/bundle examples/synth --name "Scala Synth" --targets all --out dist
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: bundles
           path: |

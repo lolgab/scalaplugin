@@ -38,6 +38,30 @@ class Lv2TurtleSuite extends munit.FunSuite:
     assertEquals(ttl.split("lv2:connectionOptional", -1).length - 1, 3)
 
   test("manifest points at the binary"):
-    val m = Lv2Turtle.manifest(Seq(d.info), "p.so")
+    val m = Lv2Turtle.manifest(Seq(d), "p.so")
     assert(m.contains("lv2:binary <p.so>"))
     assert(m.contains("rdfs:seeAlso <plugins.ttl>"))
+
+  test("the bypass parameter is an lv2:enabled port"):
+    final class B extends AudioPlugin:
+      val bypass = param(BoolParam.bypass())
+      def process(buffer: AudioBuffer, events: Events, transport: Transport): Unit = ()
+    val ttl = Lv2Turtle.describe(PluginDescriptor(PluginInfo("com.example.b", "B", "Ex"))(B()))
+    assert(ttl.contains("lv2:designation lv2:enabled"))
+    assert(ttl.contains("lv2:name \"Enabled\""))
+    assert(ttl.contains("lv2:default 1.0"))
+
+  test("presets become pset:Presets listed in the manifest"):
+    final class WithPresets extends AudioPlugin:
+      val freq = param(FloatParam("freq", "Freq", 20, 20000, 1000))
+      val bypass = param(BoolParam.bypass())
+      override def presets = IndexedSeq(Preset("Low End", "freq" -> 100), Preset("Off", "bypass" -> 1), Preset("Low End"))
+      def process(buffer: AudioBuffer, events: Events, transport: Transport): Unit = ()
+    val pd = PluginDescriptor(PluginInfo("com.example.wp", "WP", "Ex"))(WithPresets())
+    val uris = Lv2Turtle.presetUris(pd)
+    assertEquals(uris.map(_.dropWhile(_ != '#')), IndexedSeq("#preset-low-end-0", "#preset-off", "#preset-low-end-2"))
+    val ttl = Lv2Turtle.presets(pd)
+    assert(ttl.contains("rdfs:label \"Low End\" ;\n    lv2:port [ lv2:symbol \"freq\" ; pset:value 100.0 ]"))
+    assert(ttl.contains("[ lv2:symbol \"bypass\" ; pset:value 0.0 ]"), ttl)
+    val m = Lv2Turtle.manifest(Seq(pd), "wp.so")
+    assertEquals(uris.count(u => m.contains(s"<$u>\n    a pset:Preset")), 3)

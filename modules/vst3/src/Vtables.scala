@@ -28,6 +28,8 @@ private[vst3] object Vtables:
     CFuncPtr4.fromScalaFunction[A, B, C, D, R](f)
   private inline def f5[A: Tag, B: Tag, C: Tag, D: Tag, E: Tag, R: Tag](inline f: (A, B, C, D, E) => R): CFuncPtr =
     CFuncPtr5.fromScalaFunction[A, B, C, D, E, R](f)
+  private inline def f6[A: Tag, B: Tag, C: Tag, D: Tag, E: Tag, F: Tag, R: Tag](inline f: (A, B, C, D, E, F) => R): CFuncPtr =
+    CFuncPtr6.fromScalaFunction[A, B, C, D, E, F, R](f)
 
   // ---- IComponent (offset 0) ----
   lazy val component: Ptr[Byte] = table(
@@ -74,7 +76,7 @@ private[vst3] object Vtables:
     f2((_: Ptr[Byte], _: Ptr[Byte]) => kResultOk), // setComponentState: component and controller share the state
     f2((_: Ptr[Byte], _: Ptr[Byte]) => kResultOk), // setState (controller-only state)
     f2((_: Ptr[Byte], _: Ptr[Byte]) => kResultOk), // getState
-    f1((t: Ptr[Byte]) => at(t, 16).plugin.params.size),
+    f1((t: Ptr[Byte]) => at(t, 16).controllerParams.size),
     f3((t: Ptr[Byte], i: CInt, out: Ptr[Byte]) => guard("getParameterInfo")(at(t, 16).getParameterInfo(i, out))),
     f4((t: Ptr[Byte], id: CInt, n: CDouble, out: Ptr[Byte]) =>
       guard("getParamStringByValue")(at(t, 16).getParamStringByValue(id, n, out))),
@@ -101,4 +103,33 @@ private[vst3] object Vtables:
     f1((t: Ptr[Byte]) => at(t, 24).addRef()),
     f1((t: Ptr[Byte]) => at(t, 24).release()),
     f1((_: Ptr[Byte]) => ContextNeeds)
+  )
+
+  // ---- IMidiMapping (offset 40) ----
+  lazy val midiMapping: Ptr[Byte] = table(
+    f3((t: Ptr[Byte], iid: Ptr[Byte], obj: Ptr[Ptr[Byte]]) => at(t, 40).queryInterface(iid, obj)),
+    f1((t: Ptr[Byte]) => at(t, 40).addRef()),
+    f1((t: Ptr[Byte]) => at(t, 40).release()),
+    f5((t: Ptr[Byte], bus: CInt, channel: CShort, controller: CShort, id: Ptr[CInt]) =>
+      at(t, 40).getMidiControllerAssignment(bus, channel, controller, id))
+  )
+
+  // ---- IUnitInfo (offset 48) ----
+  lazy val unitInfo: Ptr[Byte] = table(
+    f3((t: Ptr[Byte], iid: Ptr[Byte], obj: Ptr[Ptr[Byte]]) => at(t, 48).queryInterface(iid, obj)),
+    f1((t: Ptr[Byte]) => at(t, 48).addRef()),
+    f1((t: Ptr[Byte]) => at(t, 48).release()),
+    f1((t: Ptr[Byte]) => at(t, 48).getUnitCount),
+    f3((t: Ptr[Byte], i: CInt, out: Ptr[Byte]) => at(t, 48).getUnitInfo(i, out)),
+    f1((t: Ptr[Byte]) => at(t, 48).getProgramListCount),
+    f3((t: Ptr[Byte], i: CInt, out: Ptr[Byte]) => at(t, 48).getProgramListInfo(i, out)),
+    f4((t: Ptr[Byte], list: CInt, i: CInt, out: Ptr[Byte]) =>
+      guard("getProgramName")(at(t, 48).getProgramName(list, i, out))),
+    f5((_: Ptr[Byte], _: CInt, _: CInt, _: CString, _: Ptr[Byte]) => kResultFalse), // getProgramInfo
+    f3((_: Ptr[Byte], _: CInt, _: CInt) => kResultFalse), // hasProgramPitchNames
+    f5((_: Ptr[Byte], _: CInt, _: CInt, _: CShort, _: Ptr[Byte]) => kResultFalse), // getProgramPitchName
+    f1((_: Ptr[Byte]) => 0), // getSelectedUnit: the root
+    f2((_: Ptr[Byte], _: CInt) => kResultOk), // selectUnit
+    f6((_: Ptr[Byte], _: CInt, _: CInt, _: CInt, _: CInt, unit: Ptr[CInt]) => { !unit = 0; kResultOk }), // getUnitByBus
+    f4((_: Ptr[Byte], _: CInt, _: CInt, _: Ptr[Byte]) => kNotImplemented) // setUnitProgramData
   )

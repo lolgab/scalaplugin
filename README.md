@@ -20,20 +20,17 @@ final class Gain extends AudioPlugin:
     smoother.reset(Db.toGain(gain.value))
 
   def process(buffer: AudioBuffer, events: Events, transport: Transport): Unit =
-    smoother.setTarget(Db.toGain(gain.value))
-    var i = 0
-    while i < buffer.frames do
+    smoother.target = Db.toGain(gain.value)
+    buffer.copyInputsToOutputs()
+    for i <- buffer.indices do
       val g = smoother.next().toFloat
-      buffer.out(0)(i) = buffer.in(0)(i) * g
-      buffer.out(1)(i) = buffer.in(1)(i) * g
-      i += 1
+      for ch <- buffer.outChannels do buffer.out(ch)(i) *= g
 
 object Gain:
   val descriptor = PluginDescriptor(PluginInfo(id = "com.example.gain", name = "Gain", vendor = "Example"))(Gain())
 
 object Plugins extends PluginLibrary(Gain.descriptor):
   @exported("scalaplugin_init") def init(): Unit = install()
-  def main(args: Array[String]): Unit = cli(args)
 ```
 
 ```sh
@@ -57,8 +54,9 @@ The whole matrix builds on one Mac in about 20 seconds. Linux binaries need glib
 
 | | |
 |---|---|
-| VST3 | effects and instruments, single component (processor + controller), parameters with sample-accurate changes, notes, transport, state, buses and side chains, latency, `IPlugView` glue (waiting for scalaui). Steinberg's validator: 47/47 for both examples on macOS (universal), Linux and Windows, x86_64 and ARM64 |
-| LV2 | audio, control ports, MIDI and `time:Position` atoms, `state:interface`, latency port, any block size (split to `maxBlockLength`). Runs in lilv (`lv2apply`) on macOS and Linux arm64/x86_64; the MIDI test host plays notes from 4 threads |
+| VST3 | effects and instruments, single component (processor + controller), parameters with sample-accurate changes, notes, MIDI controllers and pitch bend (`IMidiMapping`), bypass, presets as a program list (`IUnitInfo`), transport, state, buses and side chains, latency, `IPlugView` glue (waiting for scalaui). Steinberg's validator: 47/47 for both examples on macOS (universal), Linux and Windows, x86_64 and ARM64 |
+| LV2 | audio, control ports, MIDI and `time:Position` atoms, `state:interface`, latency port, bypass (`lv2:enabled`), presets, any block size (split to `maxBlockLength`). Runs in lilv (`lv2apply`) on macOS and Linux arm64/x86_64; the MIDI test host plays notes from 4 threads |
+| DSP | biquad and state variable filters, one-pole, delay line, ADSR, band-limited oscillators, smoothers |
 | GUI | `Editor` API and VST3 `IPlugView` done; scalaui needs an embedded-view mode first ([prompt](prompts/scalaui-embedded-view.md)) |
 | Platforms | builds for all six targets from one machine; all six tested (CI on native runners) |
 
@@ -68,7 +66,7 @@ What is missing to be on par with JUCE is listed in the [roadmap](https://lolgab
 
 | module | contents |
 |---|---|
-| `modules/core` | the plugin API: `AudioPlugin`, parameters, `AudioBuffer`, `Events`, `Transport`, state, `Editor`, DSP helpers; `scalaplugin_runtime.c` (runtime init, library pinning) |
+| `modules/core` | the plugin API: `AudioPlugin`, parameters, presets, `AudioBuffer`, `Events`, `Transport`, state, `Editor`, the `scalaplugin.dsp` library; `scalaplugin_runtime.c` (runtime init, library pinning) |
 | `modules/lv2` | LV2 binding (`lv2_descriptor`) and Turtle generator |
 | `modules/vst3` | VST3 binding (`GetPluginFactory`, COM objects written in Scala) and `moduleinfo.json` generator |
 | `modules/plugin` | `PluginLibrary`: depend on this one |
@@ -83,13 +81,15 @@ What is missing to be on par with JUCE is listed in the [roadmap](https://lolgab
 `process` runs on the host's audio thread. Scala Native has a garbage collector that stops every thread that runs
 Scala code while it collects, so:
 
-- do not allocate in `process` (no `new`, closures, boxing, collections, string formatting): preallocate in
-  `prepare` and use `while` loops over arrays and `Ptr`s;
+- do not allocate in `process` (no `new`, `Some`, tuples, boxing, string formatting): preallocate in `prepare`;
 - do not lock, block, or do I/O;
 - keep allocation low on the UI thread too: a collection triggered there also pauses the audio thread.
 
-Every API the framework hands to `process` (`AudioBuffer`, `Events`, `Transport`, `Param.value`, the smoothers) is
-allocation free.
+That does not mean writing C in Scala. `import scalaplugin.*` brings zero-cost idioms: `for i <- buffer.indices`,
+`for e <- events`, `for v <- voices` on arrays, `voices.findOrElse(_.isFree)(...)`, `transport.tempo.getOrElse(120)`
+and `buffer.out(ch)(i) *= g` all compile to plain loops and loads, with no closure and no allocation
+([details](https://lolgab.github.io/scalaplugin/processing.html#the-rules-of-the-audio-thread)). Every API the
+framework hands to `process` and everything in `scalaplugin.dsp` is allocation free.
 
 ## Testing
 
@@ -98,7 +98,8 @@ scalino test modules/core
 tools/bundle/bundle examples/gain --name "Scala Gain" --targets host --out dist
 validator "dist/Scala Gain.vst3"                        # VST3 SDK's validator
 LV2_PATH=dist/lv2/<triple> lv2apply -i in.wav -o out.wav -c gain -6 <uri>
-cc tests/hosts/lv2_midi_host.c -o lv2_midi_host && ./lv2_midi_host <synth binary> 2 7 6
+cc tests/hosts/lv2_midi_host.c -o lv2_midi_host && ./lv2_midi_host <synth LV2 binary> 2 11 10
+cc tests/hosts/vst3_midi_host.c -o vst3_midi_host && ./vst3_midi_host <synth VST3 binary>
 ```
 
 ## GUI

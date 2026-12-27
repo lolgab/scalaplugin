@@ -52,8 +52,15 @@ class CoreSuite extends munit.FunSuite:
     e.noteOn(10, 0, 60, 1f)
     e.noteOn(2, 0, 61, 1f)
     e.addMidi(5, 0xe0, 0, 64)
-    assertEquals((0 until e.size).map(e.time), IndexedSeq(2, 5, 10))
-    assertEqualsFloat(e.value(1), 0f, 1e-6f)
+    assertEquals((0 until e.size).map(e(_).time), IndexedSeq(2, 5, 10))
+    assertEquals(e(1).kind, EventKind.PitchBend)
+    assertEqualsFloat(e(1).value, 0f, 1e-6f)
+    var keys = List.empty[Int]
+    for ev <- e do keys ::= ev.key
+    assertEquals(keys.reverse, List(61, 0, 60))
+    var between = 0
+    e.foreachBetween(3, 11)(_ => between += 1)
+    assertEquals(between, 2)
     for _ <- 0 until 10 do e.noteOn(1, 0, 1, 1)
     assertEquals(e.size, 8)
     assert(e.dropped > 0)
@@ -61,3 +68,73 @@ class CoreSuite extends munit.FunSuite:
   test("param hash is 31 bits and stable"):
     assertEquals(Param.hash("gain"), Param.hash("gain"))
     assert(Param.hash("gain") >= 0)
+
+  test("bypass parameter"):
+    class Byp extends AudioPlugin:
+      val bypass = param(BoolParam.bypass())
+      def process(buffer: AudioBuffer, events: Events, transport: Transport): Unit = ()
+    val p = Byp()
+    assertEquals(p.bypassParam, Some(p.bypass))
+    assert(!p.bypassed)
+    p.bypass.value = 1
+    assert(p.bypassed)
+    class Two extends AudioPlugin:
+      val a = param(BoolParam.bypass("a"))
+      val b = param(BoolParam.bypass("b"))
+      def process(buffer: AudioBuffer, events: Events, transport: Transport): Unit = ()
+    intercept[IllegalArgumentException](Two())
+
+  test("indices and optional values"):
+    var sum = 0
+    for i <- Indices(5) do sum += i
+    assertEquals(sum, 10)
+    assertEquals(Indices(-3).size, 0)
+    assert(Indices(4).forall(_ < 4))
+    assertEquals(Indices(10).indexWhere(_ * 2 > 7), 4)
+    assertEquals(Indices(4).foldLeft(1)(_ * 2 + _), 27)
+    val t = OptDouble(120)
+    assertEquals(t.getOrElse(0), 120.0)
+    assertEquals(OptDouble.empty.getOrElse(90), 90.0)
+    assertEquals(OptDouble.empty.toOption, None)
+    assertEquals(OptLong(7).map(_ + 1).toOption, Some(8L))
+    assert(OptLong.empty.isEmpty)
+
+  test("transport keeps time signature and loop objects while they do not change"):
+    val t = Transport()
+    assertEquals(t.tempo.toOption, None)
+    t.setTimeSignature(6, 8)
+    val first = t.timeSignature
+    t.setTimeSignature(6, 8)
+    assert(t.timeSignature eq first)
+    assertEquals(t.timeSignature, Some(TimeSignature(6, 8)))
+    t.setTimeSignature(4, 4)
+    assertEquals(t.timeSignature, Some(TimeSignature(4, 4)))
+
+  test("array loops"):
+    val a = Array(3, 1, 4, 1, 5)
+    var s = 0
+    for x <- a do s += x
+    assertEquals(s, 14)
+    assertEquals(a.count(_ == 1), 2)
+    assertEquals(a.findOrElse(_ > 3)(-1), 4)
+    assertEquals(a.findOrElse(_ > 9)(-1), -1)
+    assertEquals(a.minBy(x => -x.toDouble), 5)
+    assert(a.exists(_ == 5) && !a.forall(_ > 1))
+
+  test("presets set the parameters they name"):
+    class P extends AudioPlugin:
+      val a = param(FloatParam("a", "A", 0, 10, 1))
+      val b = param(IntParam("b", "B", 0, 4, 0))
+      override def presets = IndexedSeq(Preset("one", "a" -> 5), Preset("two", "b" -> 3, "a" -> 99))
+      def process(buffer: AudioBuffer, events: Events, transport: Transport): Unit = ()
+    val p = P()
+    p.applyPreset(1)
+    assertEquals((p.a.value, p.b.int, p.currentPreset), (10.0, 3, 1))
+    p.applyPreset(0)
+    assertEquals((p.a.value, p.b.int, p.currentPreset), (5.0, 3, 0))
+    p.applyPreset(7)
+    assertEquals(p.currentPreset, 0)
+    class Bad extends AudioPlugin:
+      override def presets = IndexedSeq(Preset("x", "nope" -> 1))
+      def process(buffer: AudioBuffer, events: Events, transport: Transport): Unit = ()
+    intercept[IllegalArgumentException](Bad().preparePresets())

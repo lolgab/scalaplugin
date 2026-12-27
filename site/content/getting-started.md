@@ -42,16 +42,11 @@ final class Gain extends AudioPlugin:
     smoother.reset(Db.toGain(gain.value))
 
   def process(buffer: AudioBuffer, events: Events, transport: Transport): Unit =
-    smoother.setTarget(Db.toGain(gain.value))
-    val channels = math.min(buffer.mainInputChannels, buffer.mainOutputChannels)
-    var i = 0
-    while i < buffer.frames do
+    smoother.target = Db.toGain(gain.value)
+    buffer.copyInputsToOutputs()
+    for i <- buffer.indices do
       val g = smoother.next().toFloat
-      var ch = 0
-      while ch < channels do
-        buffer.out(ch)(i) = buffer.in(ch)(i) * g
-        ch += 1
-      i += 1
+      for ch <- buffer.outChannels do buffer.out(ch)(i) *= g
 ```
 
 - `param(...)` registers a parameter. Declaration order is the order hosts show ([parameters](parameters.md)).
@@ -75,13 +70,12 @@ object Gain:
 
 object Plugins extends PluginLibrary(Gain.descriptor):
   @exported("scalaplugin_init") def init(): Unit = install()
-  def main(args: Array[String]): Unit = cli(args)
 ```
 
 - `PluginInfo.id` is permanent. The VST3 class id and the LV2 URI are derived from it, and hosts store them in projects.
 - `PluginLibrary` takes every plugin of the library. One binary can hold several plugins.
 - `scalaplugin_init` is how the library finds your plugins when a host loads it. The name is fixed.
-- `main` turns the same sources into the metadata tool, which writes the LV2 Turtle files and the VST3 `moduleinfo.json`.
+- The `main` that `PluginLibrary` provides turns the same sources into the metadata tool, which writes the LV2 Turtle files and the VST3 `moduleinfo.json`.
 
 ## Build
 

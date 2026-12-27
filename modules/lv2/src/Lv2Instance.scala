@@ -72,25 +72,28 @@ final class Lv2Instance(descriptor: PluginDescriptor, sampleRate: Double, map: S
     while offset < frames do
       val n = math.min(maxBlock, frames - offset)
       connectAudio(offset, n)
-      if offset == 0 && n == frames then plugin.process(buffer, events, transport)
-      else
-        sliceEvents(offset, n)
-        plugin.process(buffer, chunkEvents, transport)
+      val blockEvents =
+        if offset == 0 && n == frames then events
+        else
+          chunkEvents.clear()
+          events.foreachBetween(offset, offset + n)(chunkEvents.add(_, -offset))
+          chunkEvents
+      if plugin.bypassed then plugin.processBypassed(buffer, blockEvents, transport)
+      else plugin.process(buffer, blockEvents, transport)
       advanceTransport(n)
       offset += n
     val lat = portData(ports.latency)
     if lat != null then Mem.setF32(lat, 0, plugin.latencySamples.toFloat)
 
   private def readControls(): Unit =
-    var i = 0
-    while i < params.size do
-      val p = portData(ports.controlIn + i)
-      if p != null then
-        val v = Mem.f32(p, 0)
+    for i <- Indices(params.size) do
+      val port = portData(ports.controlIn + i)
+      if port != null then
+        val v = Mem.f32(port, 0)
         if v != lastControl(i) then
           lastControl(i) = v
-          params(i).value = v
-      i += 1
+          val p = params(i)
+          p.value = if p.isBypass then (if v >= 0.5f then 0 else 1) else v
 
   private def connectAudio(offset: Int, n: Int): Unit =
     buffer.setFrames(n)
@@ -112,15 +115,6 @@ final class Lv2Instance(descriptor: PluginDescriptor, sampleRate: Double, map: S
     while i < ports.audioOutCount do
       val p = portData(ports.audioOut + i)
       buffer.setOutput(i, if p == null then scratch else (p + offset * 4).asInstanceOf[Ptr[Float]])
-      i += 1
-
-  private def sliceEvents(offset: Int, n: Int): Unit =
-    chunkEvents.clear()
-    var i = 0
-    while i < events.size do
-      val t = events.time(i)
-      if t >= offset && t < offset + n then
-        chunkEvents.add(events.kind(i), t - offset, events.channel(i), events.key(i), events.value(i), events.noteId(i))
       i += 1
 
   private inline def pad8(n: Int): Int = (n + 7) & ~7
@@ -163,31 +157,28 @@ final class Lv2Instance(descriptor: PluginDescriptor, sampleRate: Double, map: S
       val v = number(Mem.i32(p, 12), p + 16)
       if !v.isNaN then
         if key == timeFrame then
-          transport.samplePosition = v.toLong; transport.hasSamplePosition = true
+          transport.samplePosition = OptLong(v.toLong)
         else if key == timeSpeed then speed = v
         else if key == timeBpm then
-          transport.tempo = v; transport.hasTempo = true
+          transport.tempo = OptDouble(v)
         else if key == timeBar then bar = v
         else if key == timeBarBeat then barBeat = v
         else if key == timeBeatUnit then
-          beatUnit = math.max(1, v.toInt); transport.hasTimeSignature = true
+          beatUnit = math.max(1, v.toInt)
         else if key == timeBeatsPerBar then
-          beatsPerBar = v; transport.hasTimeSignature = true
+          beatsPerBar = v
       off += 16 + pad8(vSize)
     transport.playing = speed != 0
-    transport.timeSigNumerator = math.round(beatsPerBar).toInt
-    transport.timeSigDenominator = beatUnit
+    transport.setTimeSignature(math.round(beatsPerBar).toInt, beatUnit)
     val quarterPerBeat = 4.0 / beatUnit
-    transport.barStartPpq = bar * beatsPerBar * quarterPerBeat
-    transport.ppqPosition = transport.barStartPpq + barBeat * quarterPerBeat
-    transport.hasPpqPosition = true
-    transport.hasBarStart = true
+    val barStart = bar * beatsPerBar * quarterPerBeat
+    transport.barStartPpq = OptDouble(barStart)
+    transport.ppqPosition = OptDouble(barStart + barBeat * quarterPerBeat)
 
   private def advanceTransport(n: Int): Unit =
     if transport.playing then
-      transport.samplePosition += n
-      if transport.hasTempo && transport.hasPpqPosition then
-        transport.ppqPosition += n / sampleRate * transport.tempo / 60 * speed
+      transport.samplePosition = transport.samplePosition.map(_ + n)
+      for bpm <- transport.tempo do transport.ppqPosition = transport.ppqPosition.map(_ + n / sampleRate * bpm / 60 * speed)
 
 /** The DSP side cannot talk back to an LV2 host: parameters belong to the host's control ports. */
 private object Lv2DspHost extends PluginHost:

@@ -6,33 +6,20 @@ import scala.scalanative.unsafe.*
   * the first time a host asks a format entry point for them.
   */
 object Registry:
-  @volatile private var _plugins: IndexedSeq[PluginDescriptor] = null
-  @volatile private var pinned = false
-  private val lock = new Object
+  @volatile private var installed: Option[IndexedSeq[PluginDescriptor]] = None
 
-  def plugins: IndexedSeq[PluginDescriptor] =
-    // Pinned independently of the list: the runtime's own initialization may have filled it already (`cli` installs).
-    if !pinned then
-      lock.synchronized {
-        if !pinned then
-          Native.scalaplugin_pin_self()
-          pinned = true
-      }
-    val p = _plugins
-    if p != null then p
-    else
-      lock.synchronized {
-        if _plugins == null then
-          Native.scalaplugin_init()
-          if _plugins == null then _plugins = IndexedSeq.empty
-      }
-      _plugins
+  /** The plugins, read once by the first format entry point that needs them. */
+  lazy val plugins: IndexedSeq[PluginDescriptor] =
+    // Runs once the runtime is up, at the host's first call: from then on the library must stay mapped.
+    Native.scalaplugin_pin_self()
+    if installed.isEmpty then Native.scalaplugin_init()
+    installed.getOrElse(IndexedSeq.empty)
 
   /** Called by [[PluginEntry.install]]. */
   def register(descriptors: Seq[PluginDescriptor]): Unit =
     val ids = descriptors.map(_.info.id)
     require(ids.distinct.size == ids.size, s"duplicate plugin ids: ${ids.diff(ids.distinct).mkString(", ")}")
-    _plugins = descriptors.toIndexedSeq
+    installed = Some(descriptors.toIndexedSeq)
 
   @extern
   private object Native:
@@ -49,11 +36,10 @@ object Registry:
   * {{{
   * object Plugins extends PluginEntry(Gain.descriptor):
   *   @exported("scalaplugin_init") def init(): Unit = install()
-  *   def main(args: Array[String]): Unit = cli(args)
   * }}}
   *
-  * `init` is called once, the first time a host asks for the plugins. `main` lets the bundler print the metadata it
-  * needs (LV2 Turtle, VST3 moduleinfo) by running the same code as a host executable.
+  * `init` is called once, the first time a host asks for the plugins. The inherited `main` lets the bundler print the
+  * metadata it needs (LV2 Turtle, VST3 moduleinfo) by running the same code as a host executable.
   */
 abstract class PluginEntry(descriptors: PluginDescriptor*):
   final def all: Seq[PluginDescriptor] = descriptors
@@ -63,6 +49,6 @@ abstract class PluginEntry(descriptors: PluginDescriptor*):
   protected def generators: Map[String, Metadata.Generator] = Map.empty
 
   /** The metadata command line, see [[Metadata]]. */
-  final def cli(args: Array[String]): Unit =
+  final def main(args: Array[String]): Unit =
     install()
     Metadata.run(args, descriptors, generators)

@@ -5,7 +5,6 @@ package scalaplugin
   * {{{
   * object Plugins extends PluginLibrary(Gain.descriptor):
   *   @exported("scalaplugin_init") def init(): Unit = install()
-  *   def main(args: Array[String]): Unit = cli(args)
   * }}}
   */
 abstract class PluginLibrary(descriptors: PluginDescriptor*) extends PluginEntry(descriptors*):

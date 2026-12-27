@@ -34,11 +34,10 @@ The library cannot reference user code, so the plugin defines one export:
 ```scala
 object Plugins extends PluginLibrary(Gain.descriptor, Other.descriptor):
   @exported("scalaplugin_init") def init(): Unit = install()
-  def main(args: Array[String]): Unit = cli(args)
 ```
 
 - `Registry.plugins` calls `scalaplugin_init` once, the first time a format entry point needs the list.
-- `main` turns the same sources into the **metadata tool**. The bundler links the project as a host executable,
+- The `main` that `PluginLibrary` provides turns the same sources into the **metadata tool**. The bundler links the project as a host executable,
   and running `metadata lv2 <dir> binary=x.so` writes the LV2 Turtle files. In the same way,
   `metadata vst3-moduleinfo <dir>` writes `moduleinfo.json`.
 
@@ -52,17 +51,25 @@ targets that cannot run on the build machine.
 - **`AudioPlugin`** is one instance. Parameters are declared as fields with `param(...)`. The lifecycle methods
   are `prepare` / `process` / `reset` / `releaseResources`, plus `latencySamples`, `tailSamples`, extra state and
   `createEditor`.
-- **Parameters** are `FloatParam` (linear, skewed or logarithmic), `IntParam`, `BoolParam` and `ChoiceParam`.
+- **Parameters** are `FloatParam` (linear, skewed or logarithmic), `IntParam`, `BoolParam` (one may be the bypass)
+  and `ChoiceParam`. `Preset`s set some of them by id.
   Each stores its plain value atomically, so the host, the UI and the audio thread share it without locks.
   - The string id becomes the LV2 port symbol.
   - Its 31-bit FNV hash becomes the VST3 `ParamID`. A hash collision is reported when the plugin is constructed.
-- **`AudioBuffer`** holds `Ptr[Float]` channels per bus and is filled by the wrapper for each block. It may be in
-  place. Optional side-chain buses report whether they are connected.
-- **`Events`** is a preallocated struct-of-arrays, sorted by time. It carries notes, MIDI channel messages and
+- **`AudioBuffer`** holds the channels per bus as `Channel`s (a value class over the host's `Ptr[Float]`) and is
+  filled by the wrapper for each block. It may be in place. Optional side-chain buses report whether they are
+  connected.
+- **`Events`** is a preallocated pool of `Event`s, kept sorted by time. It carries notes, MIDI channel messages and
   sample-accurate parameter changes. Before `process` runs, every parameter already holds its last value for the
   block.
 - **`Transport`** carries tempo, time signature, positions in samples and quarter notes, bar start, loop, and the
-  play and record state.
+  play and record state. Values the host may omit are `OptDouble`/`OptLong` (opaque types with a sentinel) or
+  `Option`s replaced only when they change.
+- **Real-time idioms.** `Indices`, `inline` `foreach` on `Events`, `OptDouble` and top-level `inline` extensions on
+  `Array` make `for` loops and `exists`/`findOrElse`/`minBy` compile to `while` loops, so plugin code reads like
+  ordinary Scala and still does not allocate on the audio thread.
+- **`scalaplugin.dsp`** has filters (`Biquad`, `Svf`, `OnePole`), `DelayLine`, `Adsr`, `Oscillator` and the
+  smoothers.
 - **`State`** is one format for VST3 and LV2. Parameters are stored by id, so renaming or reordering parameters
   keeps old projects loading. The plugin's extra bytes are versioned.
 - **`Editor`** is created per open. It gets a `ParentWindow` (NSView, HWND or X11 window), a scale factor and, on

@@ -1,7 +1,7 @@
 ---
 title: Building and bundling
 section: Guide
-order: 6
+order: 7
 description: The bundler, the six targets, the VST3 and LV2 bundle layouts, signing and exported symbols.
 ---
 # Building and bundling
@@ -62,7 +62,7 @@ dist/lv2/<triple>/scala-gain.lv2/
 
 ## What the bundler does
 
-1. **Metadata.** It links the project as a host executable and runs it as the metadata tool (`main` → `cli(args)`):
+1. **Metadata.** It links the project as a host executable and runs it as the metadata tool (the `main` that `PluginLibrary` provides):
    - `metadata lv2 <dir> binary=<file>` writes `manifest.ttl` and `plugins.ttl`;
    - `metadata vst3-moduleinfo <dir> name=<Name>` writes `moduleinfo.json`;
    - `list` prints each plugin's id, name, VST3 class id and LV2 URI.

@@ -23,24 +23,62 @@ import scala.collection.mutable.ArrayBuffer
   */
 abstract class AudioPlugin:
   private val paramBuffer = ArrayBuffer.empty[Param]
-  private var frozen: IndexedSeq[Param] = null
+  private var paramsClosed = false
 
   /** Registers a parameter of this instance. Call it from field initializers only. */
   protected final def param[P <: Param](p: P): P =
-    if frozen != null then throw IllegalStateException("parameters must be declared in the constructor")
-    if paramBuffer.exists(_.id == p.id) then throw IllegalArgumentException(s"duplicate parameter id '${p.id}'")
-    if paramBuffer.exists(_.hashId == p.hashId) then
-      throw IllegalArgumentException(s"parameter id '${p.id}' collides with another one's hash, rename it")
+    if paramsClosed then throw IllegalStateException("parameters must be declared in the constructor")
+    require(!paramBuffer.exists(_.id == p.id), s"duplicate parameter id '${p.id}'")
+    require(
+      !paramBuffer.exists(_.hashId == p.hashId) && !Param.isReservedHash(p.hashId),
+      s"parameter id '${p.id}' collides with another id's hash, rename it"
+    )
+    require(!(p.isBypass && paramBuffer.exists(_.isBypass)), "a plugin has at most one bypass parameter")
     p.index = paramBuffer.size
     paramBuffer += p
     p
 
   /** Parameters in declaration order. */
-  final def params: IndexedSeq[Param] =
-    if frozen == null then frozen = paramBuffer.toIndexedSeq
-    frozen
+  final lazy val params: IndexedSeq[Param] =
+    paramsClosed = true
+    paramBuffer.toIndexedSeq
 
   final def paramById(id: String): Option[Param] = params.find(_.id == id)
+
+  /** The parameter made with [[BoolParam.bypass]], if any. Hosts map their bypass button to it. */
+  final lazy val bypassParam: Option[BoolParam] = params.collectFirst { case b: BoolParam if b.isBypass => b }
+
+  /** Whether the bypass parameter is on. */
+  final def bypassed: Boolean = bypassParam.exists(_.bool)
+
+  /** Factory presets, shown by hosts as VST3 programs and LV2 presets. Must not depend on the instance's state. */
+  def presets: IndexedSeq[Preset] = IndexedSeq.empty
+
+  // each preset as plain values by parameter index, NaN for "keep": applying one does not allocate
+  private lazy val presetValues: IndexedSeq[Array[Double]] =
+    presets.map { preset =>
+      val unknown = preset.valuesById.keySet -- params.map(_.id)
+      require(unknown.isEmpty, s"preset '${preset.name}' names unknown parameters: ${unknown.mkString(", ")}")
+      params.map(p => preset.valuesById.get(p.id).fold(Double.NaN)(p.clamp)).toArray
+    }
+
+  @volatile private var _currentPreset = 0
+
+  /** The index of the last preset applied. */
+  final def currentPreset: Int = _currentPreset
+
+  /** Reads [[presets]] into the form [[applyPreset]] uses, so that applying one later does not allocate. The format
+    * wrappers call it when they create the instance.
+    */
+  private[scalaplugin] final def preparePresets(): Unit = presetValues: Unit
+
+  /** Sets the parameters a preset names. Allocation free on the audio thread. */
+  final def applyPreset(index: Int): Unit =
+    val values = presetValues
+    if index >= 0 && index < values.size then
+      val v = values(index)
+      for i <- Indices(v.length) do if !v(i).isNaN then params(i).value = v(i)
+      _currentPreset = index
 
   private var _host: PluginHost = PluginHost.None
 
@@ -53,6 +91,13 @@ abstract class AudioPlugin:
 
   /** Processes one block. See the class documentation for the rules of the audio thread. */
   def process(buffer: AudioBuffer, events: Events, transport: Transport): Unit
+
+  /** Processes one block while [[bypassed]]: by default copies the main inputs to the main outputs (an instrument
+    * outputs silence). Override it to keep latency compensation or to fade out tails.
+    */
+  def processBypassed(buffer: AudioBuffer, events: Events, transport: Transport): Unit =
+    buffer.copyInputsToOutputs()
+    for bus <- Indices(buffer.outputBuses) do if bus > 0 then buffer.clearOutput(bus)
 
   /** Clears internal state (delay lines, envelopes), e.g. when the transport jumps or the plugin is re-activated. */
   def reset(): Unit = ()

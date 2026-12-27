@@ -1,7 +1,7 @@
 ---
 title: GUI
 section: Guide
-order: 5
+order: 6
 description: The Editor interface, how hosts embed plugin views on each OS, and the status of the scalaui integration.
 ---
 # GUI

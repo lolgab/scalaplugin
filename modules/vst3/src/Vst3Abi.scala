@@ -39,6 +39,7 @@ object Vst3Abi:
   final val kIsReadOnly = 2
   final val kIsList = 8
   final val kIsHidden = 16
+  final val kIsProgramChange = 1 << 15
   final val kIsBypass = 1 << 16
 
   // ProcessContext state flags
@@ -85,13 +86,17 @@ object Vst3Abi:
     final val inputs = 24; final val outputs = 32; final val inputParameterChanges = 40
     final val outputParameterChanges = 48; final val inputEvents = 56; final val outputEvents = 64
     final val processContext = 72
-  object Event:
+  object EventStruct:
     final val Size = 48; final val busIndex = 0; final val sampleOffset = 4; final val ppqPosition = 8
     final val flags = 16; final val tpe = 18; final val body = 24
   object ProcessContext:
     final val state = 0; final val sampleRate = 8; final val projectTimeSamples = 16; final val projectTimeMusic = 40
     final val barPositionMusic = 48; final val cycleStartMusic = 56; final val cycleEndMusic = 64; final val tempo = 72
     final val timeSigNumerator = 80; final val timeSigDenominator = 84
+  object UnitInfo:
+    final val id = 0; final val parentUnitId = 4; final val name = 8; final val programListId = 264
+  object ProgramListInfo:
+    final val id = 0; final val name = 4; final val programCount = 260
   object ParameterInfo:
     final val Size = 792; final val id = 0; final val title = 4; final val shortTitle = 260; final val units = 516
     final val stepCount = 772; final val defaultNormalizedValue = 776; final val unitId = 784; final val flags = 788
@@ -122,6 +127,8 @@ object Vst3Abi:
   val IRunLoop: Array[Byte] = uid(0x18c35366, 0x97764f1a, 0x9c5b8385, 0x7a871389)
   val IEventHandler: Array[Byte] = uid(0x561e65c9, 0x13a0496f, 0x813a2c35, 0x654d7983)
   val ITimerHandler: Array[Byte] = uid(0x10bdd94f, 0x41424774, 0x821fad8f, 0xeca72ca9)
+  val IUnitInfo: Array[Byte] = uid(0x3d4bd6b5, 0x913a4fd2, 0xa886e768, 0xa5eb92c1)
+  val IMidiMapping: Array[Byte] = uid(0xdf0ff9f7, 0x49b74669, 0xb63ab732, 0x7adbf5e5)
   val IHostApplication: Array[Byte] = uid(0x58e595cc, 0xdb2d4969, 0x8b6aaf8c, 0x36a664e5)
 
   def sameUid(p: Ptr[Byte], id: Array[Byte]): Boolean =
