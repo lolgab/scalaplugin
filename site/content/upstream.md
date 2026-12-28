@@ -21,6 +21,15 @@ scalaplugin depends on two sibling projects. Some of what it needs from them is 
 | libraries export the runtime's internals (`main`, `_Unwind_*`, …) | a version script on Linux and an exported symbols list on macOS; Windows still exports `scalanative_*` |
 | signal handlers report crashes in host code as Scala Native's | none yet |
 
+## scalino: toolchain
+
+[`prompts/scalino-toolchain.md`](https://github.com/lolgab/scalaplugin/blob/master/prompts/scalino-toolchain.md)
+
+| Issue | Workaround here |
+|---|---|
+| Windows targets need clang 21 or newer on `PATH`, though scalino already downloads llvm-mingw (with that clang) for `ld.lld` | the CI cross job installs Homebrew's LLVM and puts it first on `PATH` |
+| `setup-scalino` uses `actions/cache@v4`, which runs on deprecated Node 20 | none: CI shows a warning |
+
 ## scalaui: embedded views
 
 [`prompts/scalaui-embedded-view.md`](https://github.com/lolgab/scalaplugin/blob/master/prompts/scalaui-embedded-view.md)
