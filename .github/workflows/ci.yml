@@ -87,8 +87,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: lolgab/scalino/setup-scalino@main
+      # The Windows sysroot's libc++ needs clang 21 or newer; Apple clang on macos-15 is older.
+      - name: Install LLVM
+        run: |
+          brew install llvm
+          echo "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
       - name: Build every target from one machine
         run: |
+          clang --version | head -1
           scalino sysroot build x86_64-pc-windows-gnu aarch64-pc-windows-gnu
           scalino package tools/bundle -o tools/bundle/bundle
           tools/bundle/bundle examples/gain --name "Scala Gain" --targets all --out dist

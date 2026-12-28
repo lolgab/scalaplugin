@@ -41,6 +41,8 @@ tools/bundle/bundle <project dir> --name <Name> [--main-class Plugins] [--target
 
 scalino cross-compiles every target from macOS, Linux or Windows, using its own sysroots. `--targets all` on a Mac builds the full matrix in about 20 seconds.
 
+The Windows targets need clang 21 or newer: the Windows sysroot's libc++ headers use `#pragma clang attribute` forms older clangs reject. Apple clang from Xcode 16 is older, so on such a Mac put Homebrew's LLVM first on the `PATH` (`export PATH="$(brew --prefix llvm)/bin:$PATH"`).
+
 ## Output
 
 ```
